@@ -16,6 +16,8 @@ import pe.edu.utp.bancosangre.db.InicializadorBD;
 import pe.edu.utp.bancosangre.service.BancoSangreService;
 import pe.edu.utp.bancosangre.service.ReniecService;
 import pe.edu.utp.bancosangre.model.Rol;
+import pe.edu.utp.bancosangre.security.PermisosColecciones;
+import pe.edu.utp.bancosangre.security.RequiereVista;
 
 import java.util.Map;
 
@@ -27,7 +29,11 @@ import java.util.Map;
 @RequestMapping("/api")
 public class ApiController {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ApiController.class);
     private static final String SESSION_HISTORIA_RESERVADA = "historiaClinicaReservada";
+    private static final Map<String, String> COLECCIONES_LISTABLES = Map.of(
+            "alertas", "dashboard",
+            "solicitudes", "solicitudes");
 
     private final BancoSangreService servicio;
     private final InicializadorBD inicializador;
@@ -40,10 +46,8 @@ public class ApiController {
     }
 
     @GetMapping("/reniec/{dni}")
-    public ResponseEntity<Map<String, Object>> consultarReniec(@PathVariable String dni, HttpSession session) {
-        if (session.getAttribute(AuthController.SESSION_ROL) == null) {
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", "Sesión vencida"));
-        }
+    @RequiereVista({"donantes", "pacientes"})
+    public ResponseEntity<Map<String, Object>> consultarReniec(@PathVariable String dni) {
         try {
             return ResponseEntity.ok(reniec.consultar(dni));
         } catch (IllegalArgumentException e) {
@@ -64,6 +68,12 @@ public class ApiController {
         if (rol == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("ok", false, "error", "Sesion vencida: vuelve a iniciar sesion"));
         }
+        String noPermitida = PermisosColecciones.primeraNoPermitida(rol, cambios);
+        if (noPermitida != null) {
+            log.warn("Rol {} intentó escribir la colección '{}'", rol.getEtiqueta(), noPermitida);
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(Map.of("ok", false, "error", "Tu rol no puede modificar esos datos"));
+        }
         String errorDatos = ValidadorDatos.validar(cambios);
         if (errorDatos != null) {
             return ResponseEntity.badRequest().body(Map.of("ok", false, "error", errorDatos));
@@ -78,19 +88,35 @@ public class ApiController {
         } catch (Exception e) {
             Throwable causa = e;
             while (causa.getCause() != null) causa = causa.getCause();
-            String msg = String.valueOf(causa.getMessage()).split("\n")[0].replaceFirst("^ERROR:\\s*", "");
-            return ResponseEntity.badRequest().body(Map.of("ok", false, "error", msg));
+            // Solo se muestran los mensajes que la propia base lanza a propósito (RAISE EXCEPTION, SQLSTATE P0001);
+            // cualquier otro error (SQL, conexión...) se registra y se responde de forma genérica.
+            if (causa instanceof java.sql.SQLException sql && "P0001".equals(sql.getSQLState())) {
+                String msg = String.valueOf(causa.getMessage()).split("\n")[0].replaceFirst("^ERROR:\\s*", "");
+                return ResponseEntity.badRequest().body(Map.of("ok", false, "error", msg));
+            }
+            if (causa instanceof java.sql.SQLException sql && "23505".equals(sql.getSQLState())) {
+                return ResponseEntity.badRequest().body(Map.of("ok", false, "error", "Ya existe un registro con esos datos (valor duplicado)"));
+            }
+            log.error("Error al sincronizar datos", e);
+            return ResponseEntity.internalServerError()
+                    .body(Map.of("ok", false, "error", "No se pudieron guardar los datos. Intenta nuevamente."));
         }
     }
 
     /** Lectura de colecciones ya guardadas (la app movil las usa para enterarse de novedades). */
     @GetMapping("/listar/{coleccion}")
     public ResponseEntity<Object> listar(@PathVariable String coleccion, HttpSession session) {
-        if (session.getAttribute(AuthController.SESSION_ROL) == null) {
+        Rol rol = (Rol) session.getAttribute(AuthController.SESSION_ROL);
+        if (rol == null) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
-        if (!java.util.Set.of("alertas", "solicitudes").contains(coleccion)) {
+        // Colección expuesta -> vista que el rol debe poder ver para leerla
+        String vistaRequerida = COLECCIONES_LISTABLES.get(coleccion);
+        if (vistaRequerida == null) {
             return ResponseEntity.notFound().build();
+        }
+        if (!rol.puedeVer(vistaRequerida)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         }
         return ResponseEntity.ok(servicio.listar(coleccion));
     }
@@ -105,7 +131,8 @@ public class ApiController {
             inicializador.restablecer();
             return ResponseEntity.ok(Map.of("ok", true));
         } catch (Exception e) {
-            return ResponseEntity.internalServerError().body(Map.of("ok", false, "error", String.valueOf(e.getMessage())));
+            log.error("Error al restablecer los datos", e);
+            return ResponseEntity.internalServerError().body(Map.of("ok", false, "error", "No se pudieron restablecer los datos."));
         }
     }
 

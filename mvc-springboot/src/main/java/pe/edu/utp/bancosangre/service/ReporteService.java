@@ -9,8 +9,15 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Service;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
 import javax.sql.DataSource;
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
 import java.io.InputStream;
 import java.sql.Connection;
 import java.util.Map;
@@ -34,10 +41,49 @@ public class ReporteService {
     private static final Logger log = LoggerFactory.getLogger(ReporteService.class);
 
     private final DataSource dataSource;
+    private final BufferedImage logoReporte;
     private final Map<String, JasperReport> cacheCompilados = new ConcurrentHashMap<>();
 
     public ReporteService(DataSource dataSource) {
         this.dataSource = dataSource;
+        this.logoReporte = cargarLogoReporte();
+    }
+
+    private static BufferedImage cargarLogoReporte() {
+        String ruta = "reports/img/logo-reporte.png";
+        try (InputStream entrada = new ClassPathResource(ruta).getInputStream()) {
+            BufferedImage imagen = ImageIO.read(entrada);
+            if (imagen == null) {
+                throw new IOException("El recurso no contiene una imagen válida");
+            }
+            return imagen;
+        } catch (IOException e) {
+            throw new IllegalStateException("No se pudo cargar el logo de los reportes: " + ruta, e);
+        }
+    }
+
+    private Map<String, Object> prepararParametros(Map<String, Object> parametros) {
+        Map<String, Object> opciones = new HashMap<>(parametros);
+        // Una imagen ya cargada funciona desde NetBeans y desde el JAR, sin rutas relativas.
+        opciones.put("LOGO", logoReporte);
+        return opciones;
+    }
+
+    @EventListener(ApplicationReadyEvent.class)
+    public void precalentarPlantillas() {
+        try {
+            for (Resource recurso : new PathMatchingResourcePatternResolver().getResources("classpath:reports/*.jrxml")) {
+                String archivo = recurso.getFilename();
+                if (archivo == null) continue;
+                try {
+                    obtenerReporte(archivo.substring(0, archivo.length() - ".jrxml".length()));
+                } catch (RuntimeException e) {
+                    log.error("La plantilla {} no compila: {}", archivo, e.getMessage());
+                }
+            }
+        } catch (IOException e) {
+            log.warn("No se pudieron listar las plantillas de reportes: {}", e.getMessage());
+        }
     }
 
     /**
@@ -68,7 +114,7 @@ public class ReporteService {
     public byte[] generarPdf(String nombreReporte, Map<String, Object> parametros) {
         JasperReport jasperReport = obtenerReporte(nombreReporte);
         try (Connection connection = dataSource.getConnection()) {
-            JasperPrint jasperPrint = JasperFillManager.fillReport(jasperReport, parametros, connection);
+            JasperPrint jasperPrint = JasperFillManager.fillReport(jasperReport, prepararParametros(parametros), connection);
             return JasperExportManager.exportReportToPdf(jasperPrint);
         } catch (Exception e) {
             log.error("Error al llenar y exportar el reporte {}: {}", nombreReporte, e.getMessage(), e);
@@ -77,7 +123,7 @@ public class ReporteService {
     }
 
     public byte[] generarExcel(String nombreReporte, Map<String, Object> parametros) {
-        Map<String, Object> opciones = new HashMap<>(parametros);
+        Map<String, Object> opciones = prepararParametros(parametros);
         opciones.put(JRParameter.IS_IGNORE_PAGINATION, true);
         try (Connection conexion = dataSource.getConnection();
              ByteArrayOutputStream salida = new ByteArrayOutputStream()) {

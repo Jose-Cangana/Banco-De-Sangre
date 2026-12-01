@@ -9,29 +9,37 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import pe.edu.utp.bancosangre.security.RequiereVista;
 import pe.edu.utp.bancosangre.service.ReporteService;
-import pe.edu.utp.bancosangre.model.Rol;
 
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * Controlador REST para la generación y descarga de reportes oficiales en formato PDF
- * mediante JasperReports.
+ * Controlador REST para la generación y descarga de reportes oficiales (PDF y Excel)
+ * mediante JasperReports. Los permisos por rol se declaran con {@link RequiereVista}
+ * y los aplica el interceptor, por lo que ningún endpoint nuevo queda abierto por olvido.
  */
 @RestController
 @RequestMapping("/api/reportes")
 public class ReporteController {
 
     private static final Logger log = LoggerFactory.getLogger(ReporteController.class);
+    private static final int MAX_DIAS = 365;
+    private static final Set<String> GRUPOS_ABO = Set.of("TODOS", "A", "B", "AB", "O");
+    private static final String MEDIA_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
     private static final Map<String, String> COMPLEMENTARIOS = Map.of(
             "operacional-mensual", "rpt_dinamico_operacional_mensual",
             "epidemiologico", "rpt_dinamico_epidemiologico",
@@ -40,53 +48,27 @@ public class ReporteController {
             "normativo", "rpt_dinamico_normativo",
             "investigacion", "rpt_dinamico_investigacion"
     );
+
     private final ReporteService reporteService;
 
     public ReporteController(ReporteService reporteService) {
         this.reporteService = reporteService;
     }
 
-    private String resolverUsuario(HttpSession session) {
-        if (session != null && session.getAttribute(AuthController.SESSION_USUARIO) != null) {
-            return String.valueOf(session.getAttribute(AuthController.SESSION_USUARIO));
-        }
-        return "Sistema";
-    }
-
-    private ResponseEntity<?> construirRespuestaPdf(byte[] pdfBytes, String nombreArchivo, boolean descargar) {
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_PDF);
-        ContentDisposition disposition = (descargar ? ContentDisposition.attachment() : ContentDisposition.inline())
-                .filename(nombreArchivo)
-                .build();
-        headers.setContentDisposition(disposition);
-        headers.setContentLength(pdfBytes.length);
-        return new ResponseEntity<>(pdfBytes, headers, HttpStatus.OK);
-    }
+    // ---------------------------------------------------------------- endpoints
 
     @GetMapping("/complementarios/{tipo}.pdf")
+    @RequiereVista("reportes")
     public ResponseEntity<?> reporteComplementario(@PathVariable("tipo") String tipo,
             @RequestParam(defaultValue = "false") boolean descargar, HttpSession session) {
-        Rol rol = (Rol) session.getAttribute(AuthController.SESSION_ROL);
-        if (rol == null || !rol.puedeVer("reportes")) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
-        }
         String plantilla = COMPLEMENTARIOS.get(tipo);
         if (plantilla == null) return ResponseEntity.notFound().build();
-        try {
-            byte[] pdf = reporteService.generarPdf(plantilla, new HashMap<>(Map.of(
-                    "USUARIO", resolverUsuario(session), "LOGO", "img/logo-reporte.png")));
-            return construirRespuestaPdf(pdf, plantilla + ".pdf", descargar);
-        } catch (Exception e) {
-            log.error("Error al generar el reporte {}", plantilla, e);
-            return ResponseEntity.internalServerError().body("No se pudo generar el reporte.");
-        }
+        return pdf(plantilla, Map.of(), descargar, session);
     }
 
     @GetMapping("/excel/{tipo}.xlsx")
+    @RequiereVista("reportes")
     public ResponseEntity<?> reporteExcel(@PathVariable("tipo") String tipo, HttpSession session) {
-        Rol rol = (Rol) session.getAttribute(AuthController.SESSION_ROL);
-        if (rol == null || !rol.puedeVer("reportes")) return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
         String plantilla = switch (tipo) {
             case "donantes" -> "rpt_estatico_donantes";
             case "solicitudes" -> "rpt_dinamico_solicitudes";
@@ -94,38 +76,20 @@ public class ReporteController {
             default -> COMPLEMENTARIOS.get(tipo);
         };
         if (plantilla == null) return ResponseEntity.notFound().build();
-        try {
-            byte[] archivo = reporteService.generarExcel(plantilla, Map.of("USUARIO", resolverUsuario(session)));
-            return ResponseEntity.ok()
-                    .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-                    .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(plantilla + ".xlsx").build().toString())
-                    .body(archivo);
-        } catch (Exception e) {
-            log.error("Error al generar Excel {}", plantilla, e);
-            return ResponseEntity.internalServerError().body("No se pudo generar el archivo Excel.");
-        }
+        byte[] archivo = reporteService.generarExcel(plantilla, parametrosBase(session, Map.of()));
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(MEDIA_XLSX))
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(plantilla + ".xlsx").build().toString())
+                .body(archivo);
     }
 
-    /**
-     * Reporte Estático: Listado general de donantes (RPT-01).
-     */
+    /** Reporte Estático: Listado general de donantes (RPT-01). */
     @GetMapping("/donantes.pdf")
+    @RequiereVista("donantes")
     public ResponseEntity<?> reporteDonantes(
             @RequestParam(value = "descargar", defaultValue = "false") boolean descargar,
             HttpSession session) {
-        try {
-            Map<String, Object> parametros = new HashMap<>();
-            parametros.put("USUARIO", resolverUsuario(session));
-            parametros.put("LOGO", "img/logo-reporte.png");
-
-            byte[] pdf = reporteService.generarPdf("rpt_estatico_donantes", parametros);
-            return construirRespuestaPdf(pdf, "rpt_estatico_donantes.pdf", descargar);
-        } catch (Exception e) {
-            log.error("Error al generar reporte de donantes: {}", e.getMessage(), e);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .contentType(MediaType.TEXT_PLAIN)
-                    .body("Error al generar el reporte de donantes: " + e.getMessage());
-        }
+        return pdf("rpt_estatico_donantes", Map.of(), descargar, session);
     }
 
     /**
@@ -133,41 +97,32 @@ public class ReporteController {
      * Parámetros: fechaInicio, fechaFin, prioridad (TODAS|rutina|urgente|emergencia).
      */
     @GetMapping("/solicitudes.pdf")
+    @RequiereVista("solicitudes")
     public ResponseEntity<?> reporteSolicitudes(
             @RequestParam(value = "fechaInicio", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fechaInicio,
             @RequestParam(value = "fechaFin", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate fechaFin,
             @RequestParam(value = "prioridad", defaultValue = "TODAS") String prioridad,
             @RequestParam(value = "descargar", defaultValue = "false") boolean descargar,
             HttpSession session) {
-        try {
-            Map<String, Object> parametros = new HashMap<>();
-            parametros.put("USUARIO", resolverUsuario(session));
-            parametros.put("LOGO", "img/logo-reporte.png");
-
-            // Fecha inicio por defecto: 2026-01-01
-            Date inicio = (fechaInicio != null)
-                    ? Date.from(fechaInicio.atStartOfDay(ZoneId.systemDefault()).toInstant())
-                    : Date.from(LocalDate.of(2026, 1, 1).atStartOfDay(ZoneId.systemDefault()).toInstant());
-
-            // Fecha fin por defecto: hoy
-            Date fin = (fechaFin != null)
-                    ? Date.from(fechaFin.atStartOfDay(ZoneId.systemDefault()).toInstant())
-                    : new Date();
-
-            parametros.put("FECHA_INICIO", inicio);
-            parametros.put("FECHA_FIN", fin);
-
-            String prioridadFiltrada = (prioridad == null || prioridad.isBlank()) ? "TODAS" : prioridad.trim();
-            parametros.put("PRIORIDAD", prioridadFiltrada);
-
-            byte[] pdf = reporteService.generarPdf("rpt_dinamico_solicitudes", parametros);
-            return construirRespuestaPdf(pdf, "rpt_dinamico_solicitudes.pdf", descargar);
-        } catch (Exception e) {
-            log.error("Error al generar reporte de solicitudes: {}", e.getMessage(), e);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .contentType(MediaType.TEXT_PLAIN)
-                    .body("Error al generar el reporte de solicitudes: " + e.getMessage());
+        // Fecha inicio por defecto: 1 de enero del año en curso; fecha fin por defecto: hoy
+        LocalDate hoy = LocalDate.now();
+        LocalDate desde = fechaInicio != null ? fechaInicio : hoy.withDayOfYear(1);
+        LocalDate hasta = fechaFin != null ? fechaFin : hoy;
+        if (desde.isAfter(hasta)) {
+            return ResponseEntity.badRequest().contentType(MediaType.TEXT_PLAIN)
+                    .body("La fecha de inicio no puede ser posterior a la fecha de fin.");
         }
+        Date inicio = aFecha(desde);
+        Date fin = fechaFin != null ? aFecha(hasta) : new Date();
+        String prioridadFiltrada = (prioridad == null || prioridad.isBlank()) ? "TODAS" : prioridad.trim();
+        if (prioridadFiltrada.length() > 30) {
+            return ResponseEntity.badRequest().contentType(MediaType.TEXT_PLAIN).body("Prioridad no válida.");
+        }
+
+        return pdf("rpt_dinamico_solicitudes", Map.of(
+                "FECHA_INICIO", inicio,
+                "FECHA_FIN", fin,
+                "PRIORIDAD", prioridadFiltrada), descargar, session);
     }
 
     /**
@@ -175,25 +130,63 @@ public class ReporteController {
      * Parámetros: dias (horizonte en días), grupoAbo (TODOS|A|B|AB|O).
      */
     @GetMapping("/unidades-vencer.pdf")
+    @RequiereVista("inventario")
     public ResponseEntity<?> reporteUnidadesPorVencer(
             @RequestParam(value = "dias", defaultValue = "30") Integer dias,
             @RequestParam(value = "grupoAbo", defaultValue = "TODOS") String grupoAbo,
             @RequestParam(value = "descargar", defaultValue = "false") boolean descargar,
             HttpSession session) {
-        try {
-            Map<String, Object> parametros = new HashMap<>();
-            parametros.put("USUARIO", resolverUsuario(session));
-            parametros.put("LOGO", "img/logo-reporte.png");
-            parametros.put("DIAS", dias != null ? dias : 30);
-            parametros.put("GRUPO_ABO", (grupoAbo == null || grupoAbo.isBlank()) ? "TODOS" : grupoAbo.trim());
-
-            byte[] pdf = reporteService.generarPdf("rpt_dinamico_unidades_por_vencer", parametros);
-            return construirRespuestaPdf(pdf, "rpt_dinamico_unidades_por_vencer.pdf", descargar);
-        } catch (Exception e) {
-            log.error("Error al generar reporte de unidades por vencer: {}", e.getMessage(), e);
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                    .contentType(MediaType.TEXT_PLAIN)
-                    .body("Error al generar el reporte de unidades por vencer: " + e.getMessage());
+        int horizonte = dias != null ? dias : 30;
+        if (horizonte < 1 || horizonte > MAX_DIAS) {
+            return ResponseEntity.badRequest().contentType(MediaType.TEXT_PLAIN)
+                    .body("El horizonte debe estar entre 1 y " + MAX_DIAS + " días.");
         }
+        String grupo = (grupoAbo == null || grupoAbo.isBlank()) ? "TODOS" : grupoAbo.trim().toUpperCase(Locale.ROOT);
+        if (!GRUPOS_ABO.contains(grupo)) {
+            return ResponseEntity.badRequest().contentType(MediaType.TEXT_PLAIN)
+                    .body("Grupo ABO no válido (TODOS, A, B, AB u O).");
+        }
+        return pdf("rpt_dinamico_unidades_por_vencer", Map.of("DIAS", horizonte, "GRUPO_ABO", grupo), descargar, session);
+    }
+
+    // ---------------------------------------------------------------- errores
+
+    /** Registra el detalle en el log y devuelve un mensaje genérico (sin exponer SQL ni rutas internas). */
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<String> alFallar(Exception e) {
+        log.error("Error al generar el reporte: {}", e.getMessage(), e);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .contentType(MediaType.TEXT_PLAIN)
+                .body("No se pudo generar el reporte. Intenta nuevamente o contacta al administrador.");
+    }
+
+    // ---------------------------------------------------------------- utilidades
+
+    private ResponseEntity<?> pdf(String plantilla, Map<String, Object> extra, boolean descargar, HttpSession session) {
+        byte[] bytes = reporteService.generarPdf(plantilla, parametrosBase(session, extra));
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_PDF);
+        headers.setContentDisposition((descargar ? ContentDisposition.attachment() : ContentDisposition.inline())
+                .filename(plantilla + ".pdf")
+                .build());
+        headers.setContentLength(bytes.length);
+        return new ResponseEntity<>(bytes, headers, HttpStatus.OK);
+    }
+
+    /** Parámetros comunes a todos los reportes (usuario y logo) más los propios de cada uno. */
+    private Map<String, Object> parametrosBase(HttpSession session, Map<String, Object> extra) {
+        Map<String, Object> parametros = new HashMap<>();
+        parametros.put("USUARIO", resolverUsuario(session));
+        parametros.putAll(extra);
+        return parametros;
+    }
+
+    private String resolverUsuario(HttpSession session) {
+        Object usuario = session == null ? null : session.getAttribute(AuthController.SESSION_USUARIO);
+        return usuario != null ? String.valueOf(usuario) : "Sistema";
+    }
+
+    private static Date aFecha(LocalDate fecha) {
+        return Date.from(fecha.atStartOfDay(ZoneId.systemDefault()).toInstant());
     }
 }

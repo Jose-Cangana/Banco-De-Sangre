@@ -1,0 +1,56 @@
+TY  - JOUR
+AU  - Chen, Peter Pin-Shan
+TI  - The entity-relationship model—toward a unified view of data
+JO  - ACM Transactions on Database Systems
+PY  - 1976
+VL  - 1
+IS  - 1
+SP  - 9
+EP  - 36
+DO  - 10.1145/320434.320440
+ER  -
+
+TY  - CONF
+AU  - Chamberlin, Donald D.
+AU  - Boyce, Raymond F.
+TI  - SEQUEL: A structured English query language
+T2  - Proceedings of the 1974 ACM SIGFIDET Workshop on Data Description, Access and Control
+PY  - 1974
+SP  - 249
+EP  - 264
+DO  - 10.1145/800296.811515
+ER  -
+
+TY  - JOUR
+AU  - Codd, Edgar F.
+TI  - A relational model of data for large shared data banks
+JO  - Communications of the ACM
+PY  - 1970
+VL  - 13
+IS  - 6
+SP  - 377
+EP  - 387
+DO  - 10.1145/362384.362685
+ER  -
+
+TY  - CONF
+AU  - Selinger, Patricia G.
+AU  - Astrahan, Morton M.
+AU  - Chamberlin, Donald D.
+AU  - Lorie, Raymond A.
+AU  - Price, Thomas G.
+TI  - Access path selection in a relational database management system
+T2  - Proceedings of the 1979 ACM SIGMOD International Conference on Management of Data
+PY  - 1979
+SP  - 23
+EP  - 34
+DO  - 10.1145/582095.582099
+ER  -
+
+TY  - ELEC
+AU  - The PostgreSQL Global Development Group,
+TI  - A Brief History of PostgreSQL
+T2  - PostgreSQL 18 Documentation
+UR  - https://www.postgresql.org/docs/18/history.html
+Y2  - 2026/11/19
+ER  -

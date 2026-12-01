@@ -9,9 +9,9 @@
 			<style mode="Opaque" backcolor="#F7F8FA"/>
 		</conditionalStyle>
 	</style>
-	<parameter name="LOGO" class="java.lang.String">
-		<parameterDescription><![CDATA[Ruta del logo (en la app: reportes/img/logo-reporte.png)]]></parameterDescription>
-		<defaultValueExpression><![CDATA["img/logo-reporte.png"]]></defaultValueExpression>
+	<parameter name="LOGO" class="java.awt.Image">
+		<parameterDescription><![CDATA[Imagen del logo cargada por ReporteService desde classpath:reports/img/logo-reporte.png]]></parameterDescription>
+		<defaultValueExpression><![CDATA[null]]></defaultValueExpression>
 	</parameter>
 	<parameter name="USUARIO" class="java.lang.String">
 		<parameterDescription><![CDATA[Usuario que genera el reporte]]></parameterDescription>
@@ -41,7 +41,7 @@ SELECT to_char(dia,'DD/MM/YYYY') c1, sum(donaciones)::text c2, sum(componentes):
 				<reportElement mode="Opaque" x="0" y="64" width="794" height="3" forecolor="#9E1B1B" backcolor="#9E1B1B"/>
 				<graphicElement><pen lineWidth="0"/></graphicElement>
 			</rectangle>
-			<image onErrorType="Blank">
+			<image scaleImage="RetainShape" onErrorType="Error">
 				<reportElement x="14" y="9" width="46" height="46"/>
 				<imageExpression><![CDATA[$P{LOGO}]]></imageExpression>
 			</image>
